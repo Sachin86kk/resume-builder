@@ -6,6 +6,7 @@ from psycopg.rows import dict_row
 from functools import wraps
 from xml.sax.saxutils import escape
 from flask import Flask, request, session, jsonify, render_template, send_file, abort
+from flask.sessions import SecureCookieSessionInterface
 from werkzeug.security import generate_password_hash, check_password_hash
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable, KeepTogether
 from reportlab.lib.styles import ParagraphStyle
@@ -13,6 +14,17 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_RIGHT
 
 app = Flask(__name__)
+
+def portal_role():
+    return "admin" if request.path.startswith("/admin/") or request.path == "/admin" else "customer"
+
+class PortalSessionInterface(SecureCookieSessionInterface):
+    def get_cookie_name(self, app):
+        return "rf_admin_session" if portal_role()=="admin" else "rf_customer_session"
+    def get_cookie_path(self, app):
+        return "/admin" if portal_role()=="admin" else "/"
+
+app.session_interface = PortalSessionInterface()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 if os.getenv("REQUIRE_POSTGRES") == "1" and (not DATABASE_URL or not os.getenv("SECRET_KEY")):
     raise RuntimeError("Configure DATABASE_URL and SECRET_KEY before deployment")
@@ -114,7 +126,7 @@ def auth(role=None):
         def wrapper(*args,**kwargs):
             if not session.get("uid"): return fail("Please sign in",401)
             with db() as c: u=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
-            if not u or (role and u["role"]!=role): return fail("Access denied",403)
+            if not u or u["role"]!=portal_role() or (role and u["role"]!=role): return fail("Access denied",403)
             return fn(*args,**kwargs)
         return wrapper
     return decorator
@@ -133,6 +145,12 @@ def headers(resp):
 @app.errorhandler(413)
 def too_large(_): return fail("Request too large",413)
 @app.get("/")
+@app.get("/customer/login")
+@app.get("/customer/register")
+@app.get("/customer/dashboard")
+@app.get("/admin/login")
+@app.get("/admin/dashboard")
+@app.get("/admin")
 def home(): return render_template("index.html")
 @app.get("/health")
 def health():
@@ -142,6 +160,7 @@ def health():
     except (sqlite3.Error, psycopg.Error):
         return {"status":"unavailable"},503
 @app.get("/api/session")
+@app.get("/admin/api/session")
 def get_session():
     if "csrf" not in session: session["csrf"]=secrets.token_hex(24)
     with db() as c: u=c.execute("SELECT id,email,role FROM users WHERE id=?",(session.get("uid"),)).fetchone()
@@ -165,15 +184,18 @@ def register():
     except (sqlite3.IntegrityError, psycopg.IntegrityError): return fail("Account unavailable.",409)
     return {"ok":True}
 @app.post("/api/login")
+@app.post("/admin/api/login")
 def login():
     d=body(); email=str(d.get("email","")).strip().lower(); pw=str(d.get("password",""))
     if len(email)>254 or len(pw)>128: return fail("Invalid credentials",401)
     if limited("login:"+str(request.remote_addr),30) or limited("account:"+email): return fail("Too many attempts. Try later.",429)
     with db() as c: u=c.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
     if not u or not check_password_hash(u["password"],pw): return fail("Invalid credentials",401)
+    if u["role"] != portal_role(): return fail("Use the correct portal for this account.",403)
     session.clear(); session["uid"]=u["id"]; session["csrf"]=secrets.token_hex(24)
     return {"user":{"id":u["id"],"email":u["email"],"role":u["role"]},"csrf":session["csrf"]}
 @app.post("/api/logout")
+@app.post("/admin/api/logout")
 def logout():
     session.clear(); session["csrf"]=secrets.token_hex(24)
     return {"csrf":session["csrf"]}
@@ -254,6 +276,7 @@ def pdf(i):
     with db() as c: c.execute("UPDATE resumes SET downloads=downloads+1 WHERE id=?",(i,))
     return send_file(buf,mimetype="application/pdf",as_attachment=True,download_name="Resume-"+str(i)+".pdf")
 @app.get("/api/admin")
+@app.get("/admin/api/admin")
 @auth("admin")
 def admin():
     with db() as c:
@@ -262,12 +285,14 @@ def admin():
         ts=c.execute("SELECT * FROM templates ORDER BY id").fetchall()
     return {"users":[dict(r) for r in users],"resumes":[dict(r) for r in rows],"templates":[public_template(r) for r in ts]}
 @app.get("/api/admin/resumes/<int:i>")
+@app.get("/admin/api/admin/resumes/<int:i>")
 @auth("admin")
 def admin_resume(i):
     r=resume_row(i,True)
     if not r: return fail("Content not shared by customer",403)
     return {"content":json.loads(r["content"]),"title":r["title"]}
 @app.post("/api/admin/templates")
+@app.post("/admin/api/admin/templates")
 @auth("admin")
 def add_template():
     d=body()
@@ -277,6 +302,7 @@ def add_template():
     if not name or not(0<=f<10 and 0<=p<10 and 0<=v<5): return fail("Invalid configuration")
     with db() as c: cur=c.execute("INSERT INTO templates(name,family,palette,font) VALUES(?,?,?,?) RETURNING id",(name,f,p,v)); return {"id":cur.fetchone()["id"]}
 @app.patch("/api/admin/templates/<int:i>")
+@app.patch("/admin/api/admin/templates/<int:i>")
 @auth("admin")
 def toggle_template(i):
     with db() as c: c.execute("UPDATE templates SET active=? WHERE id=?",(int(body().get("active") is True),i))
