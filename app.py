@@ -92,8 +92,17 @@ def init():
                     c.execute("INSERT INTO templates(id,name,family,palette,font,active) VALUES(?,?,?,?,?,1) ON CONFLICT(id) DO NOTHING",(i,f"{FAMILIES[f]} / {PALETTE_NAMES[p]} / {FONT_NAMES[t]}",f,p,t))
         email=os.getenv("ADMIN_EMAIL","").strip().lower()
         pw=os.getenv("ADMIN_PASSWORD","")
-        if email and len(pw)>=12:
+        if not email:
+            app.logger.warning("Admin setup skipped: ADMIN_EMAIL is missing")
+        elif len(pw)<12:
+            app.logger.warning("Admin setup skipped: ADMIN_PASSWORD must have at least 12 characters")
+        else:
             c.execute("INSERT INTO users(email,password,role) VALUES(?,?,'admin') ON CONFLICT(email) DO NOTHING",(email,generate_password_hash(pw)))
+            admin_row=c.execute("SELECT role FROM users WHERE email=?",(email,)).fetchone()
+            if admin_row and admin_row["role"]=="admin":
+                app.logger.warning("Admin setup: configured admin account exists; existing passwords are unchanged")
+            else:
+                app.logger.warning("Admin setup skipped: ADMIN_EMAIL belongs to an existing customer; use a distinct email")
 init()
 def public_template(row):
     d=dict(row); d.update(color=PALETTES[d["palette"]],font_name=FONT_NAMES[d["font"]],family_name=FAMILIES[d["family"]],order=ORDERS[d["family"]])
