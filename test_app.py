@@ -8,7 +8,7 @@ os.environ["SECRET_KEY"] = "test-only-secret-not-for-production"
 os.environ["ADMIN_EMAIL"] = "admin@example.test"
 os.environ["ADMIN_PASSWORD"] = "test-admin-password"
 os.environ["COOKIE_SECURE"] = "0"
-from app import app
+from app import app, make_pdf, FIELDS
 
 class ResumeForgeTest(unittest.TestCase):
     def setUp(self):
@@ -17,6 +17,22 @@ class ResumeForgeTest(unittest.TestCase):
 
     def request(self,method,path,data=None,client=None,csrf=None):
         return (client or self.client).open(path,method=method,json=data,headers={"X-CSRF-Token":csrf or self.csrf})
+
+    def test_catalog_designs_and_pdf_rendering(self):
+        catalog=self.client.get("/api/templates").json
+        self.assertEqual(len(catalog),500)
+        self.assertEqual(len({(t["family"],t["palette"],t["font"]) for t in catalog}),500)
+        self.assertEqual(len({t["design"]["header"] for t in catalog}),10)
+        self.assertEqual(len({t["design"]["section"] for t in catalog}),10)
+        content={k:"Sample text for "+k for k in FIELDS}
+        content["name"]="Alex Morgan"
+        for t in catalog:
+            with self.subTest(template=t["id"]):
+                self.assertEqual(t["design"]["version"],2)
+                self.assertTrue(make_pdf(content,t).read(4)==b"%PDF")
+        home=self.client.get("/customer/login").get_data(as_text=True)
+        self.assertIn('<dialog id="templateDialog"',home)
+        self.assertIn('id="applyTemplate"',home)
 
     def test_full_customer_admin_flow(self):
         self.assertEqual(len(self.client.get("/api/templates").json),500)
