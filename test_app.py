@@ -42,24 +42,36 @@ class ResumeForgeTest(unittest.TestCase):
         ol=self.request("POST","/api/login",bob,other,oc)
         self.assertEqual(other.get(f"/api/resumes/{rid}/pdf").status_code,404)
         self.assertEqual(other.get(f"/api/resumes/{rid}").status_code,404)
-        admin=app.test_client()
-        ac=admin.get("/api/session").json["csrf"]
-        al=self.request("POST","/api/login",{"email":os.environ["ADMIN_EMAIL"],"password":os.environ["ADMIN_PASSWORD"]},admin,ac)
+        # Use the same browser to verify both role sessions are independent.
+        admin=self.client
+        for path in ["/customer/login","/customer/register","/customer/dashboard","/admin/login","/admin/dashboard"]:
+            self.assertEqual(admin.get(path).status_code,200)
+        ac=admin.get("/admin/api/session").json["csrf"]
+        self.assertNotEqual(ac,self.csrf)
+        self.assertEqual(admin.get("/admin/api/admin").status_code,401)
+        self.assertEqual(self.request("POST","/admin/api/login",credentials,admin,ac).status_code,403)
+        al=self.request("POST","/admin/api/login",{"email":os.environ["ADMIN_EMAIL"],"password":os.environ["ADMIN_PASSWORD"]},admin,ac)
         self.assertEqual(al.status_code,200)
         ac=al.json["csrf"]
-        self.assertEqual(admin.get("/api/admin").status_code,200)
-        self.assertEqual(admin.get(f"/api/admin/resumes/{rid}").status_code,403)
+        self.assertEqual(admin.get("/api/session").json["user"]["role"],"customer")
+        self.assertEqual(admin.get("/admin/api/session").json["user"]["role"],"admin")
+        self.assertEqual(self.request("POST","/admin/api/logout",client=admin,csrf=self.csrf).status_code,403)
+        self.assertEqual(admin.get("/admin/api/admin").status_code,200)
+        self.assertEqual(admin.get(f"/admin/api/admin/resumes/{rid}").status_code,403)
         self.assertEqual(self.request("PATCH",f"/api/resumes/{rid}/consent",{"consent":True}).status_code,200)
-        self.assertEqual(admin.get(f"/api/admin/resumes/{rid}").json["content"]["name"],"Alice Example")
+        self.assertEqual(admin.get(f"/admin/api/admin/resumes/{rid}").json["content"]["name"],"Alice Example")
         self.request("PATCH",f"/api/resumes/{rid}/consent",{"consent":False})
-        self.assertEqual(admin.get(f"/api/admin/resumes/{rid}").status_code,403)
-        result=self.request("POST","/api/admin/templates",{"name":"Custom","family":2,"palette":1,"font":3},admin,ac)
+        self.assertEqual(admin.get(f"/admin/api/admin/resumes/{rid}").status_code,403)
+        result=self.request("POST","/admin/api/admin/templates",{"name":"Custom","family":2,"palette":1,"font":3},admin,ac)
         self.assertEqual(result.status_code,200)
         self.assertEqual(len(self.client.get("/api/templates").json),501)
-        self.request("PATCH",f"/api/admin/templates/{result.json['id']}",{"active":False},admin,ac)
+        self.request("PATCH",f"/admin/api/admin/templates/{result.json['id']}",{"active":False},admin,ac)
         self.assertEqual(len(self.client.get("/api/templates").json),500)
         self.assertEqual(self.request("DELETE",f"/api/resumes/{rid}").status_code,200)
         self.assertEqual(self.client.get(f"/api/resumes/{rid}/pdf").status_code,404)
+        self.assertEqual(self.request("POST","/admin/api/logout",client=admin,csrf=ac).status_code,200)
+        self.assertEqual(admin.get("/admin/api/admin").status_code,401)
+        self.assertEqual(admin.get("/api/session").json["user"]["role"],"customer")
 
 if __name__=="__main__":
     unittest.main()
