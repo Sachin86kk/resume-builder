@@ -58,6 +58,27 @@ ORDERS = [
  ["summary","achievements","experience","projects","skills","education","certifications"],
  ["skills","projects","experience","education","summary","certifications","achievements"]]
 FIELDS = ["name","role","email","phone","location","links"] + SECTIONS
+# New designs keep the text flow single-column; old saved snapshots retain v1.
+DESIGN_FAMILIES = [
+    ("Classic ATS","Fresher / general","rule","uppercase"),
+    ("Impact Center","Software engineers","banner","underline"),
+    ("Academic Ledger","Students / researchers","double","numbered"),
+    ("Executive Edge","Senior professionals","side","filled"),
+    ("Project Spotlight","Developers / portfolio","frame","label"),
+    ("Technical Blueprint","Engineering / IT","mono","dotted"),
+    ("Editorial Profile","Experienced professionals","soft","serif"),
+    ("Compact Focus","One-page / general","plain","compact"),
+    ("Leadership Summit","Managers / leadership","right","reverse"),
+    ("Skill Signal","Career switchers","accent","spaced"),
+]
+def design_config(f,p,v):
+    label,category,header,section=DESIGN_FAMILIES[f]
+    return {"version":2,"label":label,"category":category,"header":header,"section":section,
+            "density": ["balanced","classic","technical","compact","airy"][v],
+            "margin":[42,36,48,38,44,36,49,30,40,43][f],
+            "size":[10,10.5,9,9,11][v],
+            "leading":[1.3,1.35,1.25,1.15,1.45][v],
+            "alignment":["left","center","left","right","center","left","center","left","right","left"][f]}
 class PostgresAdapter:
     def __init__(self, conn):
         self.conn = conn
@@ -118,6 +139,7 @@ def init():
 init()
 def public_template(row):
     d=dict(row); d.update(color=PALETTES[d["palette"]],font_name=FONT_NAMES[d["font"]],family_name=FAMILIES[d["family"]],order=ORDERS[d["family"]])
+    d["design"]=design_config(d["family"],d["palette"],d["font"])
     return d
 def fail(msg,code=400): return jsonify(error=msg),code
 def auth(role=None):
@@ -241,6 +263,8 @@ def consent(i):
     with db() as c: c.execute("UPDATE resumes SET consent=? WHERE id=? AND user_id=?",(int(body().get("consent") is True),i,session["uid"]))
     return {"ok":True}
 def make_pdf(content,t):
+    if t.get("design",{}).get("version")==2:
+        return make_pdf_v2(content,t)
     f,p,v=t["family"],t["palette"],t["font"]
     color=colors.HexColor(PALETTES[p]); font=FONTS[v]; bold={"Helvetica":"Helvetica-Bold","Times-Roman":"Times-Bold","Courier":"Courier-Bold"}[font]
     margin=[43,38,48,34,51,40,46,42,36,49][f]; size=[10,10.5,9,9,11][v]; align=[TA_LEFT,TA_CENTER,TA_LEFT,TA_RIGHT,TA_CENTER,TA_LEFT,TA_CENTER,TA_LEFT,TA_RIGHT,TA_LEFT][f]
@@ -267,6 +291,54 @@ def make_pdf(content,t):
             if line.strip(): story.append(Paragraph(escape(line.strip()),normal))
             else: story.append(Spacer(1,3))
     doc.build(story); buf.seek(0); return buf
+def make_pdf_v2(content,t):
+    f,p,v=t["family"],t["palette"],t["font"]
+    cfg=t["design"]
+    accent=colors.HexColor(PALETTES[p]); ink=colors.HexColor("#202734")
+    soft=colors.Color(accent.red*.12+.88,accent.green*.12+.88,accent.blue*.12+.88)
+    font=FONTS[v]; bold={"Helvetica":"Helvetica-Bold","Times-Roman":"Times-Bold","Courier":"Courier-Bold"}[font]
+    sz=cfg["size"]; margin=cfg["margin"]; align={"left":TA_LEFT,"center":TA_CENTER,"right":TA_RIGHT}[cfg["alignment"]]
+    buf=io.BytesIO()
+    doc=SimpleDocTemplate(buf,pagesize=(595.28,841.89),leftMargin=margin,rightMargin=margin,topMargin=margin,bottomMargin=margin,title=content["name"]+" Resume",author=content["name"])
+    def sty(label,**kw):
+        args=dict(fontName=font,fontSize=sz,leading=sz*cfg["leading"],textColor=ink,spaceAfter=3 if v==3 else 5)
+        args.update(kw)
+        return ParagraphStyle(label,**args)
+    normal=sty("body")
+    header=cfg["header"]; section_kind=cfg["section"]
+    head_color=colors.white if header=="banner" else accent
+    name_args=dict(fontName=bold,fontSize=[26,30,24,28,27,24,32,22,30,26][f],leading=36,textColor=head_color,alignment=align,spaceAfter=6)
+    if header=="banner": name_args.update(backColor=accent,borderPadding=8)
+    elif header in ("frame","side"): name_args.update(borderColor=accent,borderWidth=1,borderPadding=7)
+    elif header in ("soft","accent"): name_args.update(backColor=soft,borderPadding=7)
+    story=[Paragraph(escape(content["name"]),sty("name",**name_args))]
+    sub=sty("sub",fontName=bold if f in (0,5,8) else font,alignment=align,textColor=accent,fontSize=sz+1,leading=sz+4)
+    contact_style=sty("contact",alignment=align,fontSize=sz-0.5)
+    if content["role"]: story.append(Paragraph(escape(content["role"]),sub))
+    contacts=" | ".join(content[k] for k in ["email","phone","location","links"] if content[k])
+    if contacts: story.append(Paragraph(escape(contacts),contact_style))
+    if header!="plain":
+        story.append(HRFlowable(width="100%",thickness=2 if header in ("side","accent","right") else .8,color=accent,spaceBefore=3,spaceAfter=4))
+        if header=="double": story.append(HRFlowable(width="100%",thickness=.5,color=accent,spaceAfter=4))
+    for i,k in enumerate(t["order"]):
+        if not content.get(k): continue
+        title=k.title()
+        if section_kind in ("uppercase","compact","reverse","spaced"): title=title.upper()
+        if section_kind=="numbered": title=f"{i+1:02d}  {title}"
+        if section_kind=="label": title=" / "+title
+        args=dict(fontName=bold,fontSize=sz+1,leading=sz+4,textColor=accent,spaceBefore=7 if v==3 else 11,spaceAfter=4,keepWithNext=True)
+        if section_kind=="filled": args.update(backColor=soft,borderPadding=3)
+        elif section_kind=="reverse": args.update(backColor=accent,textColor=colors.white,borderPadding=3)
+        elif section_kind=="label": args.update(borderWidth=.6,borderColor=accent,borderPadding=3)
+        if section_kind=="serif": args.update(fontName="Times-Bold",fontSize=sz+2)
+        story.append(Paragraph(escape(title),sty("section",**args)))
+        if section_kind in ("underline","dotted","spaced"):
+            story.append(HRFlowable(width="100%",thickness=.5,color=accent,spaceAfter=3,dash=(2,2) if section_kind=="dotted" else None))
+        for line in content[k].splitlines():
+            if line.strip(): story.append(Paragraph(escape(line.strip()),normal))
+            else: story.append(Spacer(1,3))
+    doc.build(story); buf.seek(0); return buf
+
 @app.get("/api/resumes/<int:i>/pdf")
 @auth("customer")
 def pdf(i):
